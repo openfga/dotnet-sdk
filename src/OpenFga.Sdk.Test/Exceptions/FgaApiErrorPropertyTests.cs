@@ -23,15 +23,16 @@ public class FgaApiErrorPropertyTests {
     private static HttpResponseMessage CreateResponse(int status, string body) =>
         new((HttpStatusCode)status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
 
-    private static Task<ApiException> CreateErrorAsync(HttpResponseMessage response) =>
-        ApiException.CreateSpecificExceptionAsync(response,
-            new HttpRequestMessage(HttpMethod.Post, $"{FgaConstants.TestApiUrl}/stores/01ARZ3NDEKTSV4RRFFQ69G5FAV/check"),
-            "Check");
+    private static async Task<ApiException> CreateErrorAsync(HttpResponseMessage response) {
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{FgaConstants.TestApiUrl}/stores/01ARZ3NDEKTSV4RRFFQ69G5FAV/check");
+        return await ApiException.CreateSpecificExceptionAsync(response, request, "Check");
+    }
 
     [Property]
     public Property CreateSpecificException_ErrorEnvelope_SurfacesCodeAndMessageVerbatim() =>
         Prop.ForAll(ErrorStatuses, ArbMap.Default.ArbFor<string>(), ArbMap.Default.ArbFor<string>(), async (status, code, message) => {
-            var error = (FgaApiError)await CreateErrorAsync(CreateResponse(status, JsonSerializer.Serialize(new { code, message })));
+            using var response = CreateResponse(status, JsonSerializer.Serialize(new { code, message }));
+            var error = (FgaApiError)await CreateErrorAsync(response);
 
             Assert.Equal(code, error.ApiError.ErrorCode);
             Assert.Equal(message, error.ApiError.Message);

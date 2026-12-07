@@ -6,7 +6,6 @@ using OpenFga.Sdk.Client.Model;
 using System;
 using System.Globalization;
 using System.Net.Http;
-using System.Net.Http.Headers;
 using Xunit;
 
 namespace OpenFga.Sdk.Test.ApiClient;
@@ -23,20 +22,20 @@ public class RetryHandlerPropertyTests {
     private static RetryHandler CreateHandler(int minWaitInMs) =>
         new(new RetryParams { MaxRetry = 15, MinWaitInMs = minWaitInMs });
 
-    private static HttpResponseHeaders RetryAfter(string value) {
-        var headers = new HttpResponseMessage().Headers;
-        headers.TryAddWithoutValidation("Retry-After", value);
-        return headers;
+    private static HttpResponseMessage RetryAfter(string value) {
+        var response = new HttpResponseMessage();
+        response.Headers.TryAddWithoutValidation("Retry-After", value);
+        return response;
     }
 
     [Property]
     public Property CalculateDelay_AnyRetryAfterValue_IsPositiveAndAtMost120Seconds() =>
         Prop.ForAll(ArbMap.Default.ArbFor<string>(), Attempts, MinWaits, (value, attempt, minWait) => {
             var handler = CreateHandler(minWait);
-            var headers = RetryAfter(value);
+            using var response = RetryAfter(value);
 
-            var parsed = handler.ParseRetryAfterFromHeaders(headers);
-            var delay = handler.CalculateDelayFromHeaders(headers, attempt);
+            var parsed = handler.ParseRetryAfterFromHeaders(response.Headers);
+            var delay = handler.CalculateDelayFromHeaders(response.Headers, attempt);
 
             Assert.True(parsed is null or (>= 1 and <= 1800), $"Retry-After parsed as {parsed}");
             Assert.True(delay > TimeSpan.Zero, $"Delay {delay} is not positive");
@@ -46,8 +45,8 @@ public class RetryHandlerPropertyTests {
     [Property]
     public Property CalculateDelay_DeltaSecondsRetryAfter_IsHonouredFrom1To1800SecondsOtherwiseBackoff() =>
         Prop.ForAll(Gen.Choose(-3_600, 3_600).ToArbitrary(), Attempts, MinWaits, (seconds, attempt, minWait) => {
-            var delay = CreateHandler(minWait)
-                .CalculateDelayFromHeaders(RetryAfter(seconds.ToString(CultureInfo.InvariantCulture)), attempt);
+            using var response = RetryAfter(seconds.ToString(CultureInfo.InvariantCulture));
+            var delay = CreateHandler(minWait).CalculateDelayFromHeaders(response.Headers, attempt);
 
             if (seconds is >= 1 and <= 1800) {
                 Assert.Equal(TimeSpan.FromSeconds(Math.Min(seconds, 120)), delay);
@@ -59,21 +58,24 @@ public class RetryHandlerPropertyTests {
             }
         });
 
-    // HTTP-dates have whole-second precision, so offsets right at the edges of the accepted window
-    // (1-2s and 1801-1802s ahead) depend on sub-second timing and are not generated.
+    // An HTTP-date has whole-second precision and time passes before the parser reads the clock, so the
+    // parser sees a delay of at least offset - 1 - elapsed seconds. Offsets whose window could cross
+    // the 1-1800s edges are not asserted.
     [Property]
     public Property ParseRetryAfter_HttpDate_IsHonouredOnlyUpTo30MinutesAhead() =>
-        Prop.ForAll(Gen.OneOf(Gen.Choose(-86_400, 0), Gen.Choose(3, 1_800), Gen.Choose(1_803, 86_400)).ToArbitrary(), offset => {
-            var date = DateTimeOffset.UtcNow.AddSeconds(offset).ToString("r", CultureInfo.InvariantCulture);
+        Prop.ForAll(Gen.OneOf(Gen.Choose(-86_400, 0), Gen.Choose(1, 1_800), Gen.Choose(1_801, 86_400)).ToArbitrary(), offset => {
+            var start = DateTimeOffset.UtcNow;
+            using var response = RetryAfter(start.AddSeconds(offset).ToString("r", CultureInfo.InvariantCulture));
 
-            var parsed = CreateHandler(100).ParseRetryAfterFromHeaders(RetryAfter(date));
+            var parsed = CreateHandler(100).ParseRetryAfterFromHeaders(response.Headers);
 
-            if (offset is >= 3 and <= 1_800) {
-                Assert.NotNull(parsed);
-                Assert.InRange(parsed.Value, offset - 2, offset);
-            }
-            else {
+            var shortest = offset - 1 - (int)Math.Ceiling((DateTimeOffset.UtcNow - start).TotalSeconds);
+            if (offset <= 0 || shortest > 1_800) {
                 Assert.Null(parsed);
+            }
+            else if (shortest >= 1 && offset <= 1_800) {
+                Assert.NotNull(parsed);
+                Assert.InRange(parsed.Value, shortest, offset);
             }
         });
 }
