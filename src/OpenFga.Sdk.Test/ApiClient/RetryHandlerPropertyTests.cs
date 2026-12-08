@@ -3,6 +3,7 @@ using FsCheck.Fluent;
 using FsCheck.Xunit;
 using OpenFga.Sdk.ApiClient;
 using OpenFga.Sdk.Client.Model;
+using OpenFga.Sdk.Constants;
 using System;
 using System.Globalization;
 using System.Net.Http;
@@ -14,7 +15,7 @@ namespace OpenFga.Sdk.Test.ApiClient;
 /// Property-based tests for how <see cref="RetryHandler"/> handles the server-controlled Retry-After header.
 /// </summary>
 public class RetryHandlerPropertyTests {
-    private const int MaxDelayMs = 120_000;
+    private const int MaxDelayMs = FgaConstants.MaxBackoffTimeInSec * 1000;
 
     private static readonly Arbitrary<int> Attempts = Gen.Choose(0, 14).ToArbitrary();
     private static readonly Arbitrary<int> MinWaits = Gen.Choose(1, 5_000).ToArbitrary();
@@ -43,13 +44,13 @@ public class RetryHandlerPropertyTests {
         });
 
     [Property]
-    public Property CalculateDelay_DeltaSecondsRetryAfter_IsHonouredFrom1To1800SecondsOtherwiseBackoff() =>
+    public Property CalculateDelay_DeltaSecondsRetryAfter_IsUsedUpToMaxBackoffFrom1To1800SecondsOtherwiseBackoff() =>
         Prop.ForAll(Gen.Choose(-3_600, 3_600).ToArbitrary(), Attempts, MinWaits, (seconds, attempt, minWait) => {
             using var response = RetryAfter(seconds.ToString(CultureInfo.InvariantCulture));
             var delay = CreateHandler(minWait).CalculateDelayFromHeaders(response.Headers, attempt);
 
             if (seconds is >= 1 and <= 1800) {
-                Assert.Equal(TimeSpan.FromSeconds(Math.Min(seconds, 120)), delay);
+                Assert.Equal(TimeSpan.FromSeconds(Math.Min(seconds, FgaConstants.MaxBackoffTimeInSec)), delay);
             }
             else {
                 Assert.InRange(delay.TotalMilliseconds,

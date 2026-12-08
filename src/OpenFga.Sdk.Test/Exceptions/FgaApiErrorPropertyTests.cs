@@ -20,6 +20,22 @@ public class FgaApiErrorPropertyTests {
     private static readonly Arbitrary<int> ErrorStatuses =
         Gen.OneOf(Gen.Elements(400, 401, 403, 404, 422, 429, 500, 501, 503), Gen.Choose(400, 599)).ToArbitrary();
 
+    // Any body that isn't JSON, such as the HTML error page of a proxy
+    private static readonly Arbitrary<string> NonJsonBodies = Gen.OneOf(
+            Gen.Constant("<html><body><h1>502 Bad Gateway</h1></body></html>"),
+            ArbMap.Default.GeneratorFor<string>().Where(body => body != null && !IsJson(body)))
+        .ToArbitrary();
+
+    private static bool IsJson(string text) {
+        try {
+            using var document = JsonDocument.Parse(text);
+            return true;
+        }
+        catch (JsonException) {
+            return false;
+        }
+    }
+
     private static HttpResponseMessage CreateResponse(int status, string body) =>
         new((HttpStatusCode)status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
 
@@ -36,5 +52,17 @@ public class FgaApiErrorPropertyTests {
 
             Assert.Equal(code, error.ApiError.ErrorCode);
             Assert.Equal(message, error.ApiError.Message);
+        });
+
+    [Property]
+    public Property CreateSpecificException_NonJsonBody_IsAnFgaApiErrorThatKeepsTheBody() =>
+        Prop.ForAll(ErrorStatuses, NonJsonBodies, async (status, body) => {
+            using var response = CreateResponse(status, body);
+            var error = Assert.IsAssignableFrom<FgaApiError>(await CreateErrorAsync(response));
+
+            Assert.Equal(status, (int)error.StatusCode);
+            if (body.Length > 0) {
+                Assert.Equal(body, error.ApiError.Message);
+            }
         });
 }
